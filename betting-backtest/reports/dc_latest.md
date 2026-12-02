@@ -1,4 +1,4 @@
-# Ridge Dixon-Coles backtest — results through 2026-11-30
+# Ridge Dixon-Coles backtest — results through 2026-12-02
 
 _Auto-generated nightly by `dc_model.py`. Do not edit by hand._
 
