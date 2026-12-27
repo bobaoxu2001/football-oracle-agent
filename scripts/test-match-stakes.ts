@@ -2,11 +2,8 @@
  * Tests for the final-round match-stakes (rotation) layer.
  * Run: npm run test:stakes
  *
- * The pure classifier (classifyStakes) is tested with SYNTHETIC group scenarios
- * so the asserts are deterministic and never go stale as real results land. The
- * engine-facing checks are CONTRACT-based on whatever fixtures are still to play
- * (e.g. "every rotation nudge is ≤ 0", "a settled leader is trimmed, a side
- * still racing is not"), discovered dynamically rather than hard-coded to a team.
+ * Replay a fixed final round as well as every recorded group pairing. The
+ * adjustment must disappear after the game, even in a partly played group.
  */
 
 import {
@@ -17,11 +14,11 @@ import {
   ROTATION_CAP,
   ROTATION_WEIGHT,
   DEFAULT_ROTATION_TENDENCY,
-  type StakesState,
 } from "../lib/prediction-engine/matchStakes";
 import { predictMatch } from "../lib/prediction-engine/engine";
 import { getCompletedFixture } from "../lib/prediction-engine/completedFixtures";
-import { GROUPS, getTeam } from "../lib/seed/world-cup-2026-groups";
+import { ALL_MATCH_RESULTS } from "../lib/seed/recorded-match-results";
+import { GROUPS } from "../lib/seed/world-cup-2026-groups";
 
 let pass = 0;
 let fail = 0;
@@ -98,72 +95,53 @@ ok(
 );
 ok(ROTATION_WEIGHT["race-for-first"] === 0 && ROTATION_WEIGHT["settled-top"] === 1, "weights are sane");
 
-console.log("\n— Engine contract on still-to-play group fixtures —");
-// Gather every group pairing without a recorded result (the upcoming fixtures).
-const upcoming: [string, string][] = [];
-for (const g of GROUPS) {
-  const t = g.teams;
-  for (let i = 0; i < t.length; i++)
-    for (let j = i + 1; j < t.length; j++)
-      if (!getCompletedFixture(t[i], t[j])) upcoming.push([t[i], t[j]]);
+console.log("\n— Engine contract —");
+function checkPair(a: string, b: string) {
+  const x = getMatchStakes(a, b);
+  const y = getMatchStakes(b, a);
+  const pred = predictMatch(a, b);
+  return (
+    x >= -ROTATION_CAP && x <= 0 && y >= -ROTATION_CAP && y <= 0 &&
+    pred.eloBreakdown.a.matchStakesAdjustment === x &&
+    pred.eloBreakdown.b.matchStakesAdjustment === y &&
+    pred.factors.some((f) => f.label === "Match stakes (rotation risk)") === (x + y < 0)
+  );
 }
 
-// The match-stakes layer only acts on a team's FINAL group game, so once the
-// group stage is COMPLETE there are no upcoming group fixtures left to check.
-// That is a valid terminal state, not a failure — the synthetic classifier
-// tests above already lock the contract deterministically.
-if (upcoming.length === 0) {
-  console.log("ℹ️  group stage complete — no upcoming group fixtures; engine-contract checks skipped");
-} else {
-  ok(
-    upcoming.every(([a, b]) => getMatchStakes(a, b) <= 0 && getMatchStakes(b, a) <= 0),
-    "every rotation nudge is ≤ 0 (it only ever trims, never inflates)"
-  );
+const pairs = GROUPS.flatMap(({ teams }) =>
+  teams.flatMap((a, i) => teams.slice(i + 1).map((b) => [a, b] as const))
+);
+ok(pairs.length === 72, "all 12 groups contribute six fixtures");
+ok(pairs.every(([a, b]) => checkPair(a, b) && checkPair(b, a)),
+  "every fixture has bounded adjustments and matching factors in both orders");
+ok(pairs.every(([a, b]) => !getCompletedFixture(a, b) ||
+  (getMatchStakesState(a, b) === "done" && getMatchStakesState(b, a) === "done" &&
+   getMatchStakes(a, b) === 0 && getMatchStakes(b, a) === 0)),
+  "finished fixtures never inherit upcoming rotation risk");
 
-  const ROTATING: StakesState[] = ["settled-top", "settled-second", "comfortable"];
-  const FULL: StakesState[] = ["must-play", "race-for-first"];
-  let sawRotation = false;
-  let sawFull = false;
-  for (const [a, b] of upcoming) {
-    for (const [x, y] of [
-      [a, b],
-      [b, a],
-    ] as const) {
-      const st = getMatchStakesState(x, y);
-      if (ROTATING.includes(st)) {
-        sawRotation = true;
-        ok(
-          getMatchStakes(x, y) < 0,
-          `${getTeam(x).name} (${st}) is trimmed for rotation vs ${getTeam(y).name}`
-        );
-      }
-      if (FULL.includes(st) && !sawFull) {
-        sawFull = true;
-        ok(
-          getMatchStakes(x, y) === 0,
-          `${getTeam(x).name} (${st}) is left at full strength vs ${getTeam(y).name}`
-        );
-      }
-    }
-    if (sawRotation && sawFull) break;
-  }
-  if (!sawRotation) console.log("ℹ️  no team currently in a settled/comfortable state (all races still live)");
-
-  // Breakdown + factor surface the layer when it fires.
-  const flagged = upcoming.find(
-    ([a, b]) => getMatchStakes(a, b) < 0 || getMatchStakes(b, a) < 0
+// Replay in the standalone test process. Always restore the in-memory seed.
+// The first four games produce a 6/3/3/0 table before the final round.
+const original = ALL_MATCH_RESULTS.slice();
+const { teams: [a, b, c, d], name: group } = GROUPS[0];
+try {
+  ALL_MATCH_RESULTS.splice(0, original.length,
+    ...[[a, b], [a, c], [b, d], [c, d]].map(([teamA, teamB]) =>
+      ({ group, teamA, teamB, scoreA: 1, scoreB: 0 }))
   );
-  if (flagged) {
-    const pred = predictMatch(flagged[0], flagged[1]);
-    const stk =
-      (pred.eloBreakdown.a.matchStakesAdjustment ?? 0) +
-      (pred.eloBreakdown.b.matchStakesAdjustment ?? 0);
-    ok(stk < 0, "predictMatch eloBreakdown carries the matchStakesAdjustment");
-    ok(
-      pred.factors.some((f) => f.label === "Match stakes (rotation risk)"),
-      "predictMatch lists a 'Match stakes (rotation risk)' factor"
-    );
-  }
+  ok(getMatchStakesState(a, d) === "comfortable" &&
+    getMatchStakes(a, d) === matchStakesDelta("comfortable") && getMatchStakes(d, a) === 0,
+    "the leader rotates and the opponent does not");
+  ok(getMatchStakesState(b, c) === "must-play" && getMatchStakes(b, c) === 0,
+    "a contender still racing for qualification stays at full strength");
+  ok(checkPair(a, d) && checkPair(d, a) && checkPair(b, c),
+    "prediction breakdown and factor reflect the final round");
+  ok(getMatchStakesState(a, b) === "done" && getMatchStakes(a, b) === 0 && checkPair(a, b),
+    "an earlier result does not inherit the leader's final-round adjustment");
+  ALL_MATCH_RESULTS.push({ group, teamA: d, teamB: a, scoreA: 0, scoreB: 0 });
+  ok(getMatchStakesState(a, d) === "done" && getMatchStakes(a, d) === 0 && checkPair(a, d),
+    "the rotation factor disappears as soon as the result lands");
+} finally {
+  ALL_MATCH_RESULTS.splice(0, ALL_MATCH_RESULTS.length, ...original);
 }
 
 console.log(`\nDefault rotation tendency: ${DEFAULT_ROTATION_TENDENCY}`);

@@ -171,7 +171,8 @@ function groupSituation(
 
 /** Engine-facing stakes state for `team` in its fixture against `opponent`. */
 export function getMatchStakesState(team: string, opponent: string): StakesState {
-  if (!isGroupFixture(team, opponent)) return "done";
+  // A previous fixture must not inherit the stakes of a remaining game.
+  if (!isGroupFixture(team, opponent) || getCompletedFixture(team, opponent)) return "done";
   const { points, remaining } = groupSituation(team);
   return classifyStakes(team, points, remaining);
 }

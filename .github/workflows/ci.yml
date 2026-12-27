@@ -38,6 +38,7 @@ jobs:
           python -m pytest -q tests
       - name: Offline agent and frozen forecast regression suite
         run: npm test
+      - run: npm run test:stakes
       - run: npm run typecheck
       - run: npm run lint
       - run: npm run build
