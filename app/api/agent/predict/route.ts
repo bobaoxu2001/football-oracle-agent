@@ -1,3 +1,4 @@
+import { parseAgentInput } from "@/lib/agent-input";
 import { NextResponse } from "next/server";
 import { runAgent } from "@/lib/agent";
 import {
@@ -33,41 +34,18 @@ export async function POST(req: Request) {
     );
   }
   try {
-    type AgentBody = {
-      query?: string;
-      isFollowUp?: boolean;
-      contextTeams?: string[];
-      language?: string;
-    };
-    let body: AgentBody = {};
+    let body: unknown;
     try {
-      body = await readBoundedJson<AgentBody>(req);
+      body = await readBoundedJson<unknown>(req);
     } catch (error) {
       if (error instanceof RequestBodyTooLargeError) throw error;
     }
-    const query = (body.query ?? "").trim();
-    if (!query) {
-      return NextResponse.json({ error: "Missing 'query'." }, { status: 400 });
+    const parsed = parseAgentInput(body);
+    if ("error" in parsed) {
+      const error = parsed.error === "missing" ? "Missing 'query'." : "Query too long.";
+      return NextResponse.json({ error }, { status: 400 });
     }
-    if (query.length > 300) {
-      return NextResponse.json({ error: "Query too long." }, { status: 400 });
-    }
-
-    // Validate element-wise: the agent resolves these as team names, so a
-    // non-string in the array would blow up deep in the pipeline as a 500.
-    const contextTeams = Array.isArray(body.contextTeams)
-      ? body.contextTeams
-          .filter((t): t is string => typeof t === "string" && t.trim().length > 0)
-          .map((t) => t.trim().slice(0, 60))
-          .slice(0, 2)
-      : undefined;
-
-    const input = {
-      query,
-      isFollowUp: Boolean(body.isFollowUp),
-      contextTeams: contextTeams?.length ? contextTeams : undefined,
-      language: typeof body.language === "string" ? body.language.slice(0, 20) : undefined,
-    };
+    const { input } = parsed;
     const response = await runAiRequestDeduplicated(
       aiRequestFingerprint("legacy-agent", input),
       () => withAiRouteTimeout(runAgent(input), 25_000)
