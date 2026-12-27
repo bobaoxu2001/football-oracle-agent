@@ -108,19 +108,20 @@
     "tailwindcss-animate": "^1.0.7"
   },
   "devDependencies": {
+    "@sinonjs/fake-timers": "15.0.0",
     "@types/node": "^20.17.12",
     "@types/react": "^19.2.18",
     "@types/react-dom": "^19.2.5",
+    "@types/sinonjs__fake-timers": "15.0.1",
     "autoprefixer": "^10.4.20",
     "esbuild": "^0.28.1",
     "eslint": "10.17.0",
     "eslint-config-next": "16.4.5",
+    "js-yaml": "5.6.1",
     "postcss": "^8.5.26",
     "tailwindcss": "^3.4.17",
     "tsx": "^4.23.12",
-    "typescript": "^5.7.3",
-    "@sinonjs/fake-timers": "15.0.0",
-    "@types/sinonjs__fake-timers": "15.0.1"
+    "typescript": "^5.7.3"
   },
   "overrides": {
     "eslint-plugin-react": {
