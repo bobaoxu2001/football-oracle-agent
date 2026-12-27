@@ -10,7 +10,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { getMongoDb } from "@/lib/db/mongodb";
+import { getMongoDb, mongoReadDeadline } from "@/lib/db/mongodb";
 import { durationMsFromEnv } from "@/lib/config/env";
 import { matchLedgerBackend, matchLedgerDir } from "./store";
 
@@ -52,7 +52,7 @@ export async function loadLedgerState(): Promise<LedgerState> {
     if (!db) return emptyLedgerState();
     const doc = await db.collection(COL_STATE).findOne(
       { _id: "current" as never },
-      { timeoutMS: 4_000 }
+      mongoReadDeadline(4_000)
     );
     if (!doc) return emptyLedgerState();
     const { _id, ...rest } = doc as Record<string, unknown>;
@@ -78,7 +78,7 @@ export async function saveLedgerState(state: LedgerState): Promise<void> {
       .updateOne(
         { _id: "current" as never },
         { $set: state },
-        { upsert: true, timeoutMS: 4_000 }
+        { upsert: true, maxTimeMS: 4_000 }
       );
     return;
   }

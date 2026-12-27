@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { MongoClient } from "mongodb";
-import { getMongoDb, getRecentPredictions, savePrediction } from "../lib/db/mongodb";
+import { mongoReadDeadline, getMongoDb, getRecentPredictions, savePrediction } from "../lib/db/mongodb";
 
 test("predictions stay available without MongoDB", async () => {
   delete process.env.MONGODB_URI;
@@ -25,5 +25,24 @@ test("the driver accepts our pool options and reuses a single client", async (t)
   assert.ok(first && second);
   assert.equal(first.client, second.client);
   assert.equal(connect.mock.callCount(), 1);
+  assert.equal(first.client.options.connectTimeoutMS, 8_000);
+  assert.equal(first.client.options.socketTimeoutMS, 45_000);
+  assert.equal(first.client.options.waitQueueTimeoutMS, 5_000);
+  assert.equal(first.client.options.serverSelectionTimeoutMS, 8_000);
   await first.client.close();
+});
+
+test("a read deadline aborts the driver cursor before it can reach the network", async () => {
+  assert.throws(() => mongoReadDeadline(0), RangeError);
+  const client = new MongoClient("mongodb://127.0.0.1:27017");
+  try {
+    const options = mongoReadDeadline(5);
+    assert.equal(options.maxTimeMS, 5);
+    const cursor = client.db().collection("predictions").find({}, options);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    assert.equal(options.signal.aborted, true);
+    await assert.rejects(cursor.toArray(), { name: "TimeoutError" });
+  } finally {
+    await client.close();
+  }
 });

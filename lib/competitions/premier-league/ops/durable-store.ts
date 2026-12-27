@@ -12,7 +12,7 @@ import path from "node:path";
 import { createHash } from "node:crypto";
 import { gunzipSync, gzipSync } from "node:zlib";
 import type { AnyBulkWriteOperation, Db } from "mongodb";
-import { getMongoDb } from "@/lib/db/mongodb";
+import { getMongoDb, mongoReadDeadline } from "@/lib/db/mongodb";
 import { isCanonicalLiveTapePath, resetSnapshotCache } from "@/lib/snapshots/store";
 import { canonicalJson } from "../provenance/canonical";
 import {
@@ -1212,15 +1212,15 @@ async function loadMongoBundleVersion(timeoutMS: number): Promise<string> {
   const [doc, contextCount, provenanceCount] = await Promise.all([
     db.collection(OPS_BUNDLE_COLLECTION).findOne(
       { _id: "current" as never },
-      { projection: { updatedAt: 1 }, timeoutMS: boundedTimeout }
+      { projection: { updatedAt: 1 }, ...mongoReadDeadline(boundedTimeout) }
     ),
     db.collection(CONTEXT_SNAPSHOT_COLLECTION).countDocuments(
       {},
-      { timeoutMS: boundedTimeout }
+      mongoReadDeadline(boundedTimeout)
     ),
     db.collection(PROVENANCE_RECORD_COLLECTION).countDocuments(
       {},
-      { timeoutMS: boundedTimeout }
+      mongoReadDeadline(boundedTimeout)
     ),
   ]);
   return mongoVersionToken(
@@ -1241,19 +1241,19 @@ async function loadMongoBundle(timeoutMS: number): Promise<LoadedMongoBundle> {
   try {
     const doc = await db.collection(OPS_BUNDLE_COLLECTION).findOne(
       { _id: "current" as never },
-      { timeoutMS, signal: controller.signal }
+      { maxTimeMS: timeoutMS, signal: controller.signal }
     );
     const [contextDocuments, provenanceDocuments] = await Promise.all([
       db
         .collection<MongoContextSnapshotDocument>(CONTEXT_SNAPSHOT_COLLECTION)
-        .find({}, { projection: { snapshot: 1 }, timeoutMS, signal: controller.signal })
+        .find({}, { projection: { snapshot: 1 }, maxTimeMS: timeoutMS, signal: controller.signal })
         .sort({ _id: 1 })
         .toArray(),
       db
         .collection<MongoProvenanceRecordDocument>(PROVENANCE_RECORD_COLLECTION)
         .find(
           {},
-          { projection: { record: 1, insertedAt: 1 }, timeoutMS, signal: controller.signal }
+          { projection: { record: 1, insertedAt: 1 }, maxTimeMS: timeoutMS, signal: controller.signal }
         )
         .sort({ _id: 1 })
         .toArray(),
@@ -1333,7 +1333,7 @@ async function saveMongoContexts(
   for (let index = 0; index < operations.length; index += 100) {
     await collection.bulkWrite(operations.slice(index, index + 100), {
       ordered: false,
-      timeoutMS: remainingTimeoutMs(deadline),
+      maxTimeMS: remainingTimeoutMs(deadline),
     });
   }
 }
@@ -1362,7 +1362,7 @@ async function verifyMongoContexts(
         { _id: { $in: ids } },
         {
           projection: { snapshot: 1, insertedAt: 1 },
-          timeoutMS: remainingTimeoutMs(deadline),
+          ...mongoReadDeadline(remainingTimeoutMs(deadline)),
         }
       )
       .toArray();
@@ -1389,7 +1389,7 @@ async function saveMongoProvenance(
   for (let index = 0; index < operations.length; index += 100) {
     await collection.bulkWrite(operations.slice(index, index + 100), {
       ordered: false,
-      timeoutMS: remainingTimeoutMs(deadline),
+      maxTimeMS: remainingTimeoutMs(deadline),
     });
   }
 }
@@ -1418,7 +1418,7 @@ async function verifyMongoProvenance(
         { _id: { $in: ids } },
         {
           projection: { record: 1, insertedAt: 1 },
-          timeoutMS: remainingTimeoutMs(deadline),
+          ...mongoReadDeadline(remainingTimeoutMs(deadline)),
         }
       )
       .toArray();
@@ -1475,7 +1475,7 @@ async function saveMongoBundle(
     { $set: { bundle: bundleForMongo, updatedAt: revision } },
     {
       upsert: expectedRevision === null,
-      timeoutMS: remainingTimeoutMs(deadline),
+      maxTimeMS: remainingTimeoutMs(deadline),
     }
   );
   if (result.matchedCount + result.upsertedCount !== 1) {
@@ -1484,11 +1484,11 @@ async function saveMongoBundle(
   const [contextCount, provenanceCount] = await Promise.all([
     db.collection(CONTEXT_SNAPSHOT_COLLECTION).countDocuments(
       {},
-      { timeoutMS: remainingTimeoutMs(deadline) }
+      mongoReadDeadline(remainingTimeoutMs(deadline))
     ),
     db.collection(PROVENANCE_RECORD_COLLECTION).countDocuments(
       {},
-      { timeoutMS: remainingTimeoutMs(deadline) }
+      mongoReadDeadline(remainingTimeoutMs(deadline))
     ),
   ]);
   return {
@@ -1662,10 +1662,10 @@ export async function durableStorageDiagnostics(): Promise<DurableStorageDiagnos
           },
         },
       ],
-      { maxTimeMS: 8_000, timeoutMS: 10_000 }
+      { maxTimeMS: 8_000, signal: AbortSignal.timeout(10_000) }
     ).toArray(),
-    db.collection(CONTEXT_SNAPSHOT_COLLECTION).countDocuments({}, { timeoutMS: 10_000 }),
-    db.collection(PROVENANCE_RECORD_COLLECTION).countDocuments({}, { timeoutMS: 10_000 }),
+    db.collection(CONTEXT_SNAPSHOT_COLLECTION).countDocuments({}, mongoReadDeadline(10_000)),
+    db.collection(PROVENANCE_RECORD_COLLECTION).countDocuments({}, mongoReadDeadline(10_000)),
   ]);
   const row = rows[0];
   const fieldBytes = Object.fromEntries(
@@ -1718,7 +1718,7 @@ export async function migrateMongoJobsToCompressedStorage(
         "bundle.jobsGzipBase64": 1,
         "bundle.jobsSha256": 1,
       },
-      timeoutMS: Math.min(25_000, remainingTimeoutMs(deadline)),
+      ...mongoReadDeadline(Math.min(25_000, remainingTimeoutMs(deadline))),
     }
   ) as { updatedAt?: unknown; bundle?: MongoStoredBundle } | null;
   if (!doc?.bundle) throw new Error("Mongo durable ops bundle is missing");
@@ -1739,7 +1739,7 @@ export async function migrateMongoJobsToCompressedStorage(
           ...mongoBundleRevisionFilter(previousRevision),
         } as never,
         { $set: { updatedAt: fencedRevision } },
-        { timeoutMS: Math.min(10_000, remainingTimeoutMs(deadline)) }
+        { maxTimeMS: Math.min(10_000, remainingTimeoutMs(deadline)) }
       );
       if (fenceResult.matchedCount !== 1) {
         throw new Error("durable ops bundle changed while installing writer fence");
@@ -1779,13 +1779,13 @@ export async function migrateMongoJobsToCompressedStorage(
         createdAt: new Date().toISOString(),
       },
     },
-    { upsert: true, timeoutMS: Math.min(15_000, remainingTimeoutMs(deadline)) }
+    { upsert: true, maxTimeMS: Math.min(15_000, remainingTimeoutMs(deadline)) }
   );
   const backup = await db.collection(OPS_MIGRATION_BACKUP_COLLECTION).findOne(
     { _id: backupId as never },
     {
       projection: { encoding: 1, payload: 1, sha256: 1 },
-      timeoutMS: Math.min(5_000, remainingTimeoutMs(deadline)),
+      ...mongoReadDeadline(Math.min(5_000, remainingTimeoutMs(deadline))),
     }
   );
   if (
@@ -1822,7 +1822,7 @@ export async function migrateMongoJobsToCompressedStorage(
       },
       $unset: { "bundle.jobs": "" },
     },
-    { timeoutMS: Math.min(15_000, remainingTimeoutMs(deadline)) }
+    { maxTimeMS: Math.min(15_000, remainingTimeoutMs(deadline)) }
   );
   if (result.matchedCount !== 1) {
     throw new Error("durable ops bundle changed during jobs compression migration");
@@ -1855,7 +1855,7 @@ export async function hydrateDurableFixtures(timeoutMs = 4_000): Promise<void> {
       { _id: "current" as never },
       {
         projection: { "bundle.fixturesOverlay": 1 },
-        timeoutMS: Math.max(1_000, timeoutMs),
+        ...mongoReadDeadline(Math.max(1_000, timeoutMs)),
       }
     );
     const value = (doc as { bundle?: { fixturesOverlay?: unknown } } | null)
@@ -1889,7 +1889,7 @@ export async function durableTickFreshness(
     if (!db) throw new Error("MongoDB unavailable for durable ops freshness check");
     const doc = await db.collection(OPS_BUNDLE_COLLECTION).findOne(
       { _id: "current" as never },
-      { projection: { "bundle.tickState": 1 }, timeoutMS: 4_000 }
+      { projection: { "bundle.tickState": 1 }, ...mongoReadDeadline(4_000) }
     );
     const value = (doc as { bundle?: { tickState?: unknown } } | null)?.bundle?.tickState;
     raw = typeof value === "string" ? value : "";

@@ -59,6 +59,14 @@ const COLLECTION = "predictions";
 const __g = globalThis as unknown as { __wcoaPredMem?: StoredPrediction[] };
 const memoryStore: StoredPrediction[] = (__g.__wcoaPredMem ??= []);
 const MEMORY_LIMIT = 50;
+const SOCKET_TIMEOUT_MS = 45_000;
+
+// The installed driver ignores timeoutMS. Limit server work and also cancel stalled
+// reads, including subsequent cursor batches, within the caller's budget.
+export function mongoReadDeadline(ms: number) {
+  if (!Number.isSafeInteger(ms) || ms <= 0) throw new RangeError("MongoDB read budget exhausted");
+  return { maxTimeMS: ms, signal: AbortSignal.timeout(ms) };
+}
 
 // ---- Mongo connection (lazy, cached, fail-soft) ----
 // The client promise lives on globalThis so ALL route/page bundles in one
@@ -87,7 +95,7 @@ function getClient(): Promise<MongoClient> | null {
       // Bound already-connected operations as well. The driver defaults these
       // waits to unbounded, which let a degraded Atlas monitor pin Vercel
       // functions until the platform's 60-second runtime timeout.
-      timeoutMS: 45_000,
+      socketTimeoutMS: SOCKET_TIMEOUT_MS,
       waitQueueTimeoutMS: 5_000,
       maxPoolSize: 10,
       maxConnecting: 2,
@@ -138,7 +146,7 @@ export async function savePrediction(doc: StoredPrediction): Promise<PersistMode
   const col = await getCollection();
   if (col) {
     try {
-      await col.insertOne(doc);
+      await col.insertOne(doc, { maxTimeMS: SOCKET_TIMEOUT_MS });
       return "mongodb";
     } catch (err) {
       console.warn("[mongodb] insert failed — falling back to memory:", (err as Error)?.message);
@@ -162,7 +170,7 @@ export async function countPredictions(): Promise<{
   const col = await getCollection();
   if (col) {
     try {
-      return { total: await col.estimatedDocumentCount(), source: "mongodb" };
+      return { total: await col.estimatedDocumentCount({ maxTimeMS: SOCKET_TIMEOUT_MS }), source: "mongodb" };
     } catch {
       /* fall through */
     }
@@ -179,7 +187,7 @@ export async function getRecentPredictions(limit = 8): Promise<{
   if (col) {
     try {
       const items = await col
-        .find({}, { projection: { _id: 0 } })
+        .find({}, { projection: { _id: 0 }, ...mongoReadDeadline(SOCKET_TIMEOUT_MS) })
         .sort({ createdAt: -1 })
         .limit(limit)
         .toArray();

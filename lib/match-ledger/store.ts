@@ -12,7 +12,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { getMongoDb } from "@/lib/db/mongodb";
+import { getMongoDb, mongoReadDeadline } from "@/lib/db/mongodb";
 import type { BigFiveCompetitionId } from "@/lib/competitions/types";
 import type { CanonicalMatch, MatchObservation } from "./types";
 import { materializeAll } from "./materialize";
@@ -110,7 +110,7 @@ export async function appendObservations(
           upsert: true,
         },
       })) as never,
-      { ordered: false, timeoutMS: 12_000 }
+      { ordered: false, maxTimeMS: 12_000 }
     );
     return {
       written: result.upsertedCount,
@@ -153,7 +153,7 @@ export async function listObservations(filter?: {
       // Filtering in Mongo is important even without a warm index: routes
       // requesting one competition must not download and materialize the
       // complete five-league observation history in the function runtime.
-      .find(query, { projection: { _id: 0 }, timeoutMS: 10_000 })
+      .find(query, { projection: { _id: 0 }, ...mongoReadDeadline(10_000) })
       .toArray()) as unknown as MatchObservation[];
   } else {
     rows = readJsonlFile<MatchObservation>(observationPath());
@@ -199,7 +199,7 @@ export async function loadTeamIdentityRegistry(): Promise<TeamIdentityRegistry> 
     if (!db) return {};
     const rows = (await db
       .collection(COL_IDENTITY)
-      .find({}, { projection: { _id: 0 }, timeoutMS: 8_000 })
+      .find({}, { projection: { _id: 0 }, ...mongoReadDeadline(8_000) })
       .toArray()) as unknown as TeamIdentityRecord[];
     const out: TeamIdentityRegistry = {};
     for (const r of rows) out[`${r.competition}::${r.providerTeamId}`] = r;
@@ -230,7 +230,7 @@ export async function saveTeamIdentityRegistry(registry: TeamIdentityRegistry): 
           upsert: true,
         },
       })) as never,
-      { ordered: false, timeoutMS: 8_000 }
+      { ordered: false, maxTimeMS: 8_000 }
     );
     return;
   }

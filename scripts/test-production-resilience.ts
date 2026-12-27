@@ -341,7 +341,7 @@ async function main(): Promise<void> {
     "utf8"
   );
   assert.match(rateLimitSource, /DURABLE_GUARD_DEADLINE_MS\s*=\s*1_500/);
-  assert.match(rateLimitSource, /timeoutMS:\s*2_000/);
+  assert.match(rateLimitSource, /maxTimeMS:\s*2_000/);
   const tickLockSource = fs.readFileSync(
     path.join(process.cwd(), "lib", "competitions", "premier-league", "ops", "tick-lock.ts"),
     "utf8"

@@ -111,7 +111,7 @@ export async function takeDurablePublicAiRateLimit(
       },
       // Rate limiting must never become the slowest part of a deterministic
       // public request. The local guard remains active if Atlas is degraded.
-      { upsert: true, returnDocument: "after", timeoutMS: 2_000 }
+      { upsert: true, returnDocument: "after", maxTimeMS: 2_000 }
     );
     const count = row?.count ?? 1;
     const allowed = count <= limit;

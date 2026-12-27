@@ -11,7 +11,7 @@ import path from "node:path";
 import { createHash } from "node:crypto";
 import { pathToFileURL } from "node:url";
 import type { AnyBulkWriteOperation, Collection } from "mongodb";
-import { getMongoDb } from "@/lib/db/mongodb";
+import { getMongoDb, mongoReadDeadline } from "@/lib/db/mongodb";
 import {
   decodeMongoBundleFromStorage,
   encodeMongoBundleForStorage,
@@ -615,7 +615,7 @@ export async function restoreImmutableProvenanceDocuments(
   for (let index = 0; index < operations.length; index += 100) {
     await collection.bulkWrite(operations.slice(index, index + 100), {
       ordered: false,
-      timeoutMS: remainingRestoreTime(deadline),
+      maxTimeMS: remainingRestoreTime(deadline),
     });
   }
   for (let index = 0; index < expected.length; index += 100) {
@@ -626,7 +626,7 @@ export async function restoreImmutableProvenanceDocuments(
         { _id: { $in: ids } },
         {
           projection: { record: 1, insertedAt: 1 },
-          timeoutMS: remainingRestoreTime(deadline),
+          ...mongoReadDeadline(remainingRestoreTime(deadline)),
         }
       )
       .sort({ _id: 1 })
@@ -674,7 +674,7 @@ export async function restoreImmutableContextDocuments(
   for (let index = 0; index < operations.length; index += 100) {
     await collection.bulkWrite(operations.slice(index, index + 100), {
       ordered: false,
-      timeoutMS: remainingRestoreTime(deadline),
+      maxTimeMS: remainingRestoreTime(deadline),
     });
   }
   for (let index = 0; index < expected.length; index += 100) {
@@ -685,7 +685,7 @@ export async function restoreImmutableContextDocuments(
         { _id: { $in: ids } },
         {
           projection: { snapshot: 1, insertedAt: 1 },
-          timeoutMS: remainingRestoreTime(deadline),
+          ...mongoReadDeadline(remainingRestoreTime(deadline)),
         }
       )
       .sort({ _id: 1 })
@@ -780,10 +780,10 @@ async function exportBundle(dest: string): Promise<void> {
     const [doc, rawContextDocuments, rawProvenanceDocuments] = await Promise.all([
       db.collection("pl_ops_bundle").findOne(
         { _id: "current" as never },
-        { timeoutMS: 30_000 }
+        mongoReadDeadline(30_000)
       ),
       db.collection<MongoContextSnapshotDocument>(CONTEXT_COLLECTION)
-        .find({}, { timeoutMS: 30_000 })
+        .find({}, mongoReadDeadline(30_000))
         .sort({ _id: 1 })
         .toArray(),
       db.collection<MongoProvenanceRecordDocument>(PROVENANCE_COLLECTION)
@@ -791,7 +791,7 @@ async function exportBundle(dest: string): Promise<void> {
           {},
           {
             projection: { record: 1, insertedAt: 1 },
-            timeoutMS: 30_000,
+            ...mongoReadDeadline(30_000),
           }
         )
         .sort({ _id: 1 })
@@ -981,7 +981,8 @@ async function restoreBundle(src: string): Promise<void> {
       exactContextDocuments,
       restoreDeadline
     );
-    const transactionBudget = Math.min(30_000, remainingRestoreTime(restoreDeadline));
+    const transactionDeadline = Math.min(restoreDeadline, Date.now() + 30_000);
+    const transactionBudget = remainingRestoreTime(transactionDeadline);
     const session = db.client.startSession();
     try {
       await session.withTransaction(async () => {
@@ -994,16 +995,18 @@ async function restoreBundle(src: string): Promise<void> {
               restoredFrom: src,
             },
           },
-          { upsert: true, session }
+          // Recheck the same absolute deadline on every driver retry.
+          { upsert: true, session, maxTimeMS: remainingRestoreTime(transactionDeadline) }
         );
         if (result.matchedCount + result.upsertedCount !== 1) {
           throw new Error("restored ops bundle write did not affect exactly one document");
         }
+        // Throw inside the callback so the driver aborts an overdue write.
+        remainingRestoreTime(transactionDeadline);
       }, {
         readConcern: { level: "snapshot" },
         writeConcern: { w: "majority" },
         readPreference: "primary",
-        timeoutMS: transactionBudget,
         maxCommitTimeMS: transactionBudget,
       });
     } finally {

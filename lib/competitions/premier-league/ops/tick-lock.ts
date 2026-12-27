@@ -5,7 +5,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { getMongoDb } from "@/lib/db/mongodb";
+import { getMongoDb, mongoReadDeadline } from "@/lib/db/mongodb";
 import { opsDir } from "./paths";
 import { opsBackend } from "./durable-store";
 
@@ -98,7 +98,7 @@ async function acquireOpsLock(
     const col = db.collection("pl_ops_locks");
     const existing = await col.findOne(
       { _id: target.id as never },
-      { timeoutMS: remaining() }
+      mongoReadDeadline(remaining())
     );
     const expired = !existing || !existing.lockedUntil || new Date(existing.lockedUntil).getTime() <= now;
     if (!expired) return { ok: false, leaseId: null, reason: "tick already running" };
@@ -106,7 +106,7 @@ async function acquireOpsLock(
       await col.updateOne(
         { _id: target.id as never, lockedUntil: existing?.lockedUntil ?? null } as never,
         { $set: { holder, leaseId, lockedUntil: new Date(until), acquiredAt: new Date(now) } },
-        { upsert: true, timeoutMS: remaining() }
+        { upsert: true, maxTimeMS: remaining() }
       );
     } catch (err) {
       // Concurrent upserts race on the fixed _id; duplicate key is the normal
@@ -119,7 +119,7 @@ async function acquireOpsLock(
     }
     const confirm = await col.findOne(
       { _id: target.id as never },
-      { timeoutMS: remaining() }
+      mongoReadDeadline(remaining())
     );
     if (!confirm || confirm.leaseId !== leaseId) {
       return { ok: false, leaseId: null, reason: "tick already running" };
@@ -169,7 +169,7 @@ async function releaseOpsLock(
     try {
       await db.collection("pl_ops_locks").deleteOne(
         { _id: target.id as never, leaseId } as never,
-        { timeoutMS: TICK_LOCK_RELEASE_TIMEOUT_MS }
+        { maxTimeMS: TICK_LOCK_RELEASE_TIMEOUT_MS }
       );
     } catch (err) {
       // The lease has a hard TTL, so release failure is recoverable and must

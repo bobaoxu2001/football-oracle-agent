@@ -7,7 +7,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { getMongoDb } from "@/lib/db/mongodb";
+import { getMongoDb, mongoReadDeadline } from "@/lib/db/mongodb";
 import { opsDir } from "../ops/paths";
 import { appendJsonl, readJsonl, rewriteJsonl, readJsonFile, writeJsonFile } from "../ops/jsonl";
 import type {
@@ -228,7 +228,7 @@ export async function loadMarketState(): Promise<MarketRecorderState> {
     if (!db) return emptyState();
     const doc = await db.collection(COL_STATE).findOne(
       { _id: "current" as never },
-      { timeoutMS: 4_000 }
+      mongoReadDeadline(4_000)
     );
     if (!doc) return emptyState();
     const { _id: _ignored, ...rest } = doc as unknown as MarketRecorderState & { _id?: unknown };
@@ -301,7 +301,7 @@ export async function listLatestConsensus(): Promise<MarketConsensusSnapshot[]> 
         { $replaceRoot: { newRoot: "$latest" } },
         { $project: { _id: 0 } },
       ],
-      { timeoutMS: 8_000 }
+      mongoReadDeadline(8_000)
     ).toArray()) as unknown as MarketConsensusSnapshot[];
   }
   loadFileIfNeeded();
@@ -348,7 +348,7 @@ export async function listLatestConsensusAtOrBeforeByFixture(
         { $replaceRoot: { newRoot: "$latest" } },
         { $project: { _id: 0 } },
       ],
-      { timeoutMS: 8_000 }
+      mongoReadDeadline(8_000)
     ).toArray()) as unknown as MarketConsensusSnapshot[];
   }
   loadFileIfNeeded();
@@ -411,10 +411,10 @@ export async function marketHealthCounts(): Promise<MarketHealthCounts> {
     const consensus = db.collection(COL_CONSENSUS);
     const [observationsStored, consensusStored, fixtureIds, bookmakerKeys] =
       await Promise.all([
-        observations.countDocuments({}, { timeoutMS: 4_000 }),
-        consensus.countDocuments({}, { timeoutMS: 4_000 }),
-        observations.distinct("canonicalFixtureId", {}, { timeoutMS: 4_000 }),
-        observations.distinct("bookmakerKey", {}, { timeoutMS: 4_000 }),
+        observations.countDocuments({}, mongoReadDeadline(4_000)),
+        consensus.countDocuments({}, mongoReadDeadline(4_000)),
+        observations.distinct("canonicalFixtureId", {}, { maxTimeMS: 4_000 }),
+        observations.distinct("bookmakerKey", {}, { maxTimeMS: 4_000 }),
       ]);
     return {
       observationsStored,
